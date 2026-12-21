@@ -38,7 +38,7 @@ func _exit_tree():
 	#remove custom types
 	remove_custom_type("AceBoardGenerator")
 	remove_custom_type("AceRoomGenerator")
-	remove_custom_type("AceGeneratorGenerator")
+	remove_custom_type("AceDungeonGenerator")
 	
 	#remove singletons
 	#remove_autoload_singleton("AceTableManager")

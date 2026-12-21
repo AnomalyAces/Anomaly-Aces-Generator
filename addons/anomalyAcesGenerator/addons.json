@@ -1,0 +1,66 @@
+[
+	{
+		"branch": "master",
+		"dependencies": [
+			{
+				"branch": "master",
+				"dependencies": [],
+				"isRelease": false,
+				"owner": "anomalyaces",
+				"repo": "Anomaly-Aces-Util",
+				"subfolder": "addons/anomalyAcesUtil",
+				"version": "1.0"
+			},
+			{
+				"branch": "master",
+				"dependencies": [],
+				"isRelease": false,
+				"owner": "anomalyaces",
+				"repo": "Anomaly-Aces-Log",
+				"subfolder": "addons/anomalyAcesLog",
+				"version": "1.0"
+			},
+			{
+				"branch": "master",
+				"dependencies": [],
+				"isRelease": false,
+				"owner": "anomalyaces",
+				"repo": "Anomaly-Aces-Camera",
+				"subfolder": "addons/anomalyAcesCamera",
+				"version": "1.0"
+			},
+			{
+				"branch": "master",
+				"dependencies": [],
+				"isRelease": false,
+				"owner": "anomalyaces",
+				"repo": "Anomaly-Aces-Character",
+				"subfolder": "addons/anomalyAcesCharacter",
+				"version": "1.0"
+			},
+			{
+				"branch": "master",
+				"dependencies": [],
+				"isRelease": false,
+				"owner": "anomalyaces",
+				"repo": "Anomaly-Aces-Sprite",
+				"subfolder": "addons/anomalyAcesSprite",
+				"version": "1.0"
+			},
+			{
+				"branch": "master",
+				"dependencies": [],
+				"isRelease": false,
+				"owner": "anomalyaces",
+				"repo": "Anomaly-Aces-InputMap",
+				"subfolder": "addons/anomalyAcesInputMap",
+				"version": "1.0"
+			}
+		],
+		"isRelease": false,
+		"owner": "anomalyaces",
+		"repo": "Anomaly-Aces-Generator",
+		"subfolder": "addons/anomalyAcesGenerator",
+		"version": "1.0"
+	}
+]

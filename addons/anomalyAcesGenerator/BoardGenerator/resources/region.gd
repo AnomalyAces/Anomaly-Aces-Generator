@@ -43,6 +43,12 @@ static var region_id: int = 0
 			emit_changed()
 ## List of Props to show in region
 @export var propList: Array[RegionProp]
+## Optional folder of prop textures (.png/.webp/.svg) used automatically if propList is empty
+@export_dir var prop_directory: String = "":
+	set(p_dir):
+		if p_dir != prop_directory:
+			prop_directory = p_dir
+			emit_changed()
 ## Unique Region Identifier
 var id: int = -1
 ## Region Ranges

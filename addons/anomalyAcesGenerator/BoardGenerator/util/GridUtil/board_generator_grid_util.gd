@@ -21,6 +21,8 @@ class GridPOI:
 ##################################
 
 static func setSpaceByName(grid: GridMap, space: Space, pos: Vector3i, orientation: int = Enum.Orientation3D.ROTATE_Y_0 ) -> bool:
+	if grid == null or grid.mesh_library == null:
+		return false
 	var idx = grid.mesh_library.find_item_by_name(space.name)
 	
 	if idx != -1:
@@ -31,11 +33,15 @@ static func setSpaceByName(grid: GridMap, space: Space, pos: Vector3i, orientati
 		return false
 
 static func getIndexBySpace(grid: GridMap, space: Space) -> int :
+	if grid == null or grid.mesh_library == null:
+		return -1
 	return grid.mesh_library.find_item_by_name(space.name)
 
 static func getSpacesByName(grid: GridMap, space: Space) -> Array[Vector3i]:
+	if grid == null or grid.mesh_library == null:
+		return []
 	var idx = grid.mesh_library.find_item_by_name(space.name)
-	if idx != 1:
+	if idx != -1:
 		return grid.get_used_cells_by_item(idx)
 	else:
 		AceLog.printLog(["Space %s does not match a space name in the mesh library" % space.name], AceLog.LOG_LEVEL.WARN)

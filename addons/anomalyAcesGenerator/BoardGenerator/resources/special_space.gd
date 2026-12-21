@@ -1,12 +1,21 @@
 @tool
 class_name SpecialSpace extends Space
+## Configuration for a logical special/sector space placed by [AceBoardGenerator].
+
 @export_group("Special Space Config")
-## Should this space be present once in all regions
-@export var isRegional: bool
-## Space should only occur once in the map
-@export var isSingleton: bool
-## Percentage of Special Spaces that this space should be. All Special Spaces should total 100 that are not regional or singleton.
-@export_range(0,100,1) var percentage: int
+## Should this space be present once in every region (legacy regional mode).
+@export var isRegional: bool = false
+## Space should only occur once in the entire map (e.g., a central hub or headquarters).
+@export var isSingleton: bool = false
+## Per-sector quota count used when [member AceBoardGenerator.use_uniform_sector_quotas] is enabled.
+@export_range(0, 50, 1) var sector_quota: int = 0
+
 
 func _to_string() -> String:
-	return "{name: %s, description: %s, isRegional: %s, isSingleton: %s, percentage: %f}" % [name, description, isRegional, isSingleton, percentage]
+	return "{name: %s, displayName: %s, isRegional: %s, isSingleton: %s, sector_quota: %d}" % [
+		name,
+		displayName,
+		isRegional,
+		isSingleton,
+		sector_quota
+	]
