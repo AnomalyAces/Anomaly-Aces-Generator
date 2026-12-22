@@ -61,8 +61,13 @@ Instance `res://addons/anomalyAcesGenerator/BoardGenerator/AceBoardGenerator.tsc
 ### Sub-Editors & Resources
 
 #### 1. `SpaceEditor` & `SpecialSpaceEditor`
-- **`environmentTileIndices` (`Array[int]`):** `MeshLibrary` item indices treated as non-passable environmental ground (e.g., Grass, Snow, Lava, Swamp, Thunder, Cloud).
-- **`normalSpace` (`Space`):** Base passable tile placed on every track cell (e.g., `NormalSpace`).
+- **`SpaceEditor` Board-Wide Space & Decal Options:**
+  - `environmentTileIndices` (`Array[int]`): `MeshLibrary` item indices treated as non-passable environmental ground (e.g., Grass, Snow, Lava, Swamp, Thunder, Cloud).
+  - `normalSpace` (`Space`): Base passable tile placed on every track cell (e.g., `NormalSpace`).
+  - `enable_ground_decals` (`bool`, default `true`) — Toggle off to generate pure `GridMap` basic spaces with zero ground decals.
+  - `enable_normal_space_decals` (`bool`, default `true`) — Toggle off to place ground decals on `SpecialSpace` cells only while leaving `normalSpace` tiles bare.
+  - `tint_custom_ground_decals` (`bool`, default `false`) — Keep `false` for pre-colored custom decal textures; set `true` to modulate custom textures by `Space.decal_color`.
+  - `enable_vertical_decals` (`bool`, default `true`) — Toggle off to suppress all upright vertical decals across the board.
 - **`SpecialSpaceEditor.specialSpaces` (`Array[SpecialSpace]`):**
   - `name` — Internal space identifier (logical key in uniform mode, or `MeshLibrary` item name in legacy mode).
   - `displayName`, `short_summary`, `description` — Player-facing metadata for HUDs and tooltips.
@@ -71,9 +76,26 @@ Instance `res://addons/anomalyAcesGenerator/BoardGenerator/AceBoardGenerator.tsc
   - `isSingleton` — Placed once near the geometric center of the board.
   - `isRegional` — Placed once per region (legacy regional mode).
   - `sector_quota` — Per-sector count used in uniform sector mode (remaining slots up to `sector_size` remain `normalSpace`).
-- **`SpecialSpaceEditor` Shared Visual Exports:**
+- **`SpecialSpaceEditor` Shared Decal Styling & Positioning:**
   - `decal_cull_mask`, `decal_fill_opacity`, `normal_decal_fill_opacity`, `decal_emission_energy`
-  - `vertical_decal_material` (`Material` — assign any `ShaderMaterial` or `BaseMaterial3D` to customize or replace vertical decal rendering/animation), `vertical_decal_size`, `show_vertical_decal_labels` (emits `visual_settings_changed` on runtime updates)
+  - `vertical_decal_position_mode` (`OVER_NODE`, `BESIDE_NODE`, `AUTO_BY_FRAME`), `vertical_decal_over_node_height`, `vertical_decal_beside_node_height`, `vertical_decal_building_height`, `vertical_decal_position_offset`
+  - `vertical_decal_material` (`Material` — defaults to an unshaded Y-billboarded `StandardMaterial3D`; assign any custom `ShaderMaterial` or `BaseMaterial3D` to customize rendering/animation), `vertical_decal_size`, `show_vertical_decal_labels` (all setters emit `visual_settings_changed` for live updates).
+
+#### 1b. Built-In `Decals` Node (`AceBoardDecalManager`)
+`AceBoardGenerator` owns a built-in `Decals` (`AceBoardDecalManager`) child node that automatically spawns ground `Decal`s and upright vertical decals during `generate_board()` (including `@tool` editor preview) and refreshes individual cells on `set_cell_logical_space()`. Game layers can also drive runtime visual state through its game-agnostic override and named overlay-layer API:
+```gdscript
+var dm: AceBoardDecalManager = board.get_decal_manager()
+
+# Temporarily override and restore a space's ground or vertical decal
+dm.set_cell_ground_override(cell, custom_tex, Color(0.5, 0.55, 0.6, 0.75))
+dm.clear_cell_ground_override(cell)
+dm.set_cell_vertical_override(cell, custom_vert_tex, Color.ORANGE, "LOCKED")
+dm.clear_cell_vertical_override(cell)
+
+# Spawn / clear named overlay decal layers (e.g., highlights, markers, status badges)
+dm.set_overlay_decal(&"selection", cell, badge_tex, Color.WHITE, 0.9, 1.06, 0.65)
+dm.clear_overlay_layer(&"selection")
+```
 
 #### 2. `BuildingEditor` (`Building` Resources)
 Each `Building` entry defines a landmark anchored adjacent to matching board spaces:
@@ -131,8 +153,11 @@ var all_cells: Array[Vector3i] = board.get_all_passable_cells()
 var reg: Region = board.get_region_at_cell(cell)
 var has_prop: bool = board.has_prop_at_cell(cell)
 var spaced: Array[Vector3i] = board.select_spaced_cells_from_space("HazardTile", 3, 8.0, hub)
+var dm: AceBoardDecalManager = board.get_decal_manager()
+var ground_decal: Decal = board.get_ground_decal(cell)
+var vert_entry: Dictionary = board.get_vertical_decal_entry(cell)
 
-# Dynamically promote a passable cell to a new logical space + matching BuildingEditor landmark at runtime
+# Dynamically promote a passable cell to a new logical space + matching BuildingEditor landmark (auto-refreshes decals)
 board.set_cell_logical_space(target_cell, dynamic_space, true)
 ```
 
@@ -168,6 +193,8 @@ addons/anomalyAcesGenerator/
 │   │   ├── space.gd
 │   │   └── special_space.gd
 │   ├── scenes/
+│   │   ├── DecalManager/
+│   │   │   └── ace_board_decal_manager.gd
 │   │   ├── NavigationScenes/
 │   │   └── RegionPropScene/
 │   └── util/GridUtil/

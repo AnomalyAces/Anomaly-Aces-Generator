@@ -1,9 +1,18 @@
 @tool
 class_name SpecialSpaceEditor extends Node
 ## Holds the catalog of [SpecialSpace] definitions partitioned into singleton, regional, and sector-quota buckets,
-## along with shared ground decal and vertical decal visual defaults.
+## along with opt-in ground decal and upright vertical decal generation settings.
 
 signal visual_settings_changed
+
+enum VerticalDecalPositionMode {
+	## Float upright vertical decals directly above their board space node.
+	OVER_NODE = 0,
+	## Anchor upright vertical decals on an adjacent environmental cell beside the node.
+	BESIDE_NODE = 1,
+	## Float over the node when the material's show_background_frame parameter is false, or beside the node when true.
+	AUTO_BY_FRAME = 2
+}
 
 ## Collection of Special Spaces and their attributes.
 @export var specialSpaces: Array[SpecialSpace] = []:
@@ -40,6 +49,36 @@ signal visual_settings_changed
 			visual_settings_changed.emit()
 
 @export_group("Vertical Decal Visuals")
+## Controls whether vertical decals float directly above their node, beside it on an adjacent cell, or auto-switch by frame.
+@export var vertical_decal_position_mode: VerticalDecalPositionMode = VerticalDecalPositionMode.OVER_NODE:
+	set(value):
+		if value != vertical_decal_position_mode:
+			vertical_decal_position_mode = value
+			visual_settings_changed.emit()
+## World Y height when floating directly above a board node.
+@export_range(1.0, 3.5, 0.05) var vertical_decal_over_node_height: float = 1.78:
+	set(value):
+		if not is_equal_approx(value, vertical_decal_over_node_height):
+			vertical_decal_over_node_height = value
+			visual_settings_changed.emit()
+## World Y height when anchored beside a board node on an adjacent environmental cell.
+@export_range(1.0, 3.5, 0.05) var vertical_decal_beside_node_height: float = 1.62:
+	set(value):
+		if not is_equal_approx(value, vertical_decal_beside_node_height):
+			vertical_decal_beside_node_height = value
+			visual_settings_changed.emit()
+## World Y height when floating above a 3D building landmark.
+@export_range(1.5, 4.5, 0.05) var vertical_decal_building_height: float = 2.45:
+	set(value):
+		if not is_equal_approx(value, vertical_decal_building_height):
+			vertical_decal_building_height = value
+			visual_settings_changed.emit()
+## Optional fine-tune XYZ offset applied to all spawned vertical decals.
+@export var vertical_decal_position_offset: Vector3 = Vector3.ZERO:
+	set(value):
+		if value != vertical_decal_position_offset:
+			vertical_decal_position_offset = value
+			visual_settings_changed.emit()
 ## Shared base Material (ShaderMaterial or StandardMaterial3D) used for upright vertical decals.
 ## Assign any custom ShaderMaterial to customize or replace vertical decal shading and animation.
 @export var vertical_decal_material: Material = null:

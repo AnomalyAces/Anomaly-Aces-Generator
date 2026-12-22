@@ -76,6 +76,8 @@ signal camera_mode_changed(cameraMode: AceCameraManager.CAMERA_MODE)
 @onready var obstacles: Node3D = $Obstacles
 ## Props Parent
 @onready var propsContainer: Node3D = get_node_or_null("Props")
+## Opt-in Ground & Vertical Decal Manager
+@onready var decalManager: AceBoardDecalManager = get_node_or_null("Decals") as AceBoardDecalManager
 
 ## Grid Map Bounds
 var _min_grid_coord: Vector3i = Vector3i.ZERO
@@ -148,6 +150,7 @@ func _ready() -> void:
 		propsContainer = Node3D.new()
 		propsContainer.name = "Props"
 		add_child(propsContainer)
+	_ensure_decal_manager()
 
 	_clear_generated_nodes()
 	if gridMap != null:
@@ -252,9 +255,25 @@ func has_prop_at_cell(cell: Vector3i) -> bool:
 	return _prop_nodes_by_cell.has(Vector3i(cell.x, 0, cell.z))
 
 
+## Returns the board's built-in [AceBoardDecalManager] (lazily created if absent).
+func get_decal_manager() -> AceBoardDecalManager:
+	_ensure_decal_manager()
+	return decalManager
+
+
+## Returns the spawned base ground [Decal] at [param cell], or null if ground decals are disabled or absent.
+func get_ground_decal(cell: Vector3i) -> Decal:
+	return decalManager.get_ground_decal(cell) if decalManager != null else null
+
+
+## Returns the spawned vertical decal metadata dictionary at [param cell] (empty if absent).
+func get_vertical_decal_entry(cell: Vector3i) -> Dictionary:
+	return decalManager.get_vertical_decal_entry(cell) if decalManager != null else {}
+
+
 ## Dynamically replaces the logical [Space] on an existing passable [param cell] at runtime
 ## (for example, spawning a mid-match objective hub), optionally attaching any matching [Building]
-## landmark configured in [BuildingEditor].
+## landmark configured in [BuildingEditor] and automatically refreshing its decals.
 func set_cell_logical_space(cell: Vector3i, space: Space, spawn_landmark: bool = true) -> bool:
 	if space == null:
 		return false
@@ -286,6 +305,10 @@ func set_cell_logical_space(cell: Vector3i, space: Space, spawn_landmark: bool =
 			_apply_landmark_for_cell(flat, matched_building)
 		elif space.show_vertical_decal:
 			_register_vertical_decal_for_cell(flat, space)
+
+	_ensure_decal_manager()
+	if decalManager != null:
+		decalManager.refresh_cell(self, flat)
 	return true
 
 
@@ -368,6 +391,8 @@ func _clear_generated_nodes() -> void:
 	if propsContainer != null:
 		for child in propsContainer.get_children():
 			child.queue_free()
+	if decalManager != null:
+		decalManager.clear_all()
 	_space_dict.clear()
 	cell_space_map.clear()
 	space_cells_by_name.clear()
@@ -418,6 +443,21 @@ func generate_board() -> void:
 
 	# 5. Populate environmental props across non-path tiles
 	_place_props()
+
+	# 6. Spawn opt-in ground & upright vertical decals via AceBoardDecalManager
+	_ensure_decal_manager()
+	if decalManager != null:
+		decalManager.rebuild_from_board(self)
+
+
+func _ensure_decal_manager() -> void:
+	if decalManager != null and is_instance_valid(decalManager):
+		return
+	decalManager = get_node_or_null("Decals") as AceBoardDecalManager
+	if decalManager == null:
+		decalManager = AceBoardDecalManager.new()
+		decalManager.name = "Decals"
+		add_child(decalManager)
 
 
 func set_camera_dolly_input(enabled: bool) -> void:

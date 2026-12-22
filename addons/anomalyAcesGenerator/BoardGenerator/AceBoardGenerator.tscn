@@ -10,6 +10,7 @@
 [ext_resource type="Script" uid="uid://b2vt55kv6yjfr" path="res://addons/anomalyAcesGenerator/BoardGenerator/scenes/NavigationScenes/BoardNavigationController/board_navigation_controller.gd" id="9_f5t12"]
 [ext_resource type="PackedScene" uid="uid://ilhvsj7bb3rl" path="res://addons/anomalyAcesCamera/AceCameraDolly/AceCameraDefaultDolly/AceCameraDefaultDolly.tscn" id="13_2yep5"]
 [ext_resource type="PackedScene" uid="uid://cwilq1mr1x23e" path="res://addons/anomalyAcesCamera/AceCameraManager/AceCameraManager.tscn" id="13_dh1di"]
+[ext_resource type="Script" path="res://addons/anomalyAcesGenerator/BoardGenerator/scenes/DecalManager/ace_board_decal_manager.gd" id="14_decal_mgr"]
 
 [sub_resource type="Resource" id="Resource_base_space"]
 script = ExtResource("2_xtm7o")
@@ -64,6 +65,9 @@ minZoom = 5
 
 [node name="CameraHost" parent="AceCameraDefaultDolly/Elevation/AceCamera3D" index="0"]
 physics_interpolation_mode = 1
+
+[node name="Decals" type="Node3D" parent="."]
+script = ExtResource("14_decal_mgr")
 
 [editable path="AceCameraManager"]
 [editable path="SpaceEditor"]
