@@ -14,12 +14,20 @@ enum VerticalDecalPositionMode {
 	AUTO_BY_FRAME = 2
 }
 
-## Collection of Special Spaces and their attributes.
+## Collection of Special Spaces placed during board generation.
 @export var specialSpaces: Array[SpecialSpace] = []:
 	set(p_specialSpaces):
 		if p_specialSpaces != specialSpaces:
 			specialSpaces = p_specialSpaces
 			_update_special_space_arrays()
+			update_configuration_warnings()
+
+## Library of runtime-swappable spaces any cell can temporarily or permanently swap to
+## via AceBoardGenerator.swap_space() and revert back to its previous state.
+@export var swappableSpaces: Array[SwappableSpace] = []:
+	set(p_swappableSpaces):
+		if p_swappableSpaces != swappableSpaces:
+			swappableSpaces = p_swappableSpaces
 			update_configuration_warnings()
 
 @export_group("Decal Visuals")
@@ -116,7 +124,29 @@ func _get_configuration_warnings() -> PackedStringArray:
 			if special != null and special.isRegional and special.isSingleton:
 				warnings.append("%s cannot be regional and singleton" % special.name)
 
+	var seen_swappable: Dictionary[String, bool] = {}
+	for i in range(swappableSpaces.size()):
+		var sw: SwappableSpace = swappableSpaces[i]
+		if sw == null:
+			continue
+		var sw_name: String = sw.name.strip_edges()
+		if sw_name.is_empty():
+			warnings.append("SwappableSpace[%d] has an empty name" % i)
+		elif seen_swappable.has(sw_name):
+			warnings.append("Duplicate SwappableSpace name: %s" % sw_name)
+		else:
+			seen_swappable[sw_name] = true
+
 	return warnings
+
+
+## Looks up a [SwappableSpace] in [member swappableSpaces] by [member Space.name], or returns null.
+func get_swappable_space(space_name: StringName) -> SwappableSpace:
+	var target: String = String(space_name)
+	for sw in swappableSpaces:
+		if sw != null and sw.name == target:
+			return sw
+	return null
 
 
 func _update_special_space_arrays() -> void:

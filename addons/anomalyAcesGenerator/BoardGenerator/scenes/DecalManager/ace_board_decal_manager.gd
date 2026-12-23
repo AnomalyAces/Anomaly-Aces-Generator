@@ -7,6 +7,8 @@ class_name AceBoardDecalManager extends Node3D
 ## runtime override and named overlay-layer API for game-specific state visuals.
 
 const UNCHANGED_LABEL: String = "__ACE_UNCHANGED__"
+const LAYER_PATH_STEPS: StringName = &"_ace_path_steps"
+const LAYER_PATH_DESTS: StringName = &"_ace_path_dests"
 
 var _ground_container: Node3D
 var _vertical_container: Node3D
@@ -17,7 +19,12 @@ var _vertical_decals_by_cell: Dictionary[Vector3i, Dictionary] = {}
 var _overlay_containers: Dictionary[StringName, Node3D] = {}
 var _overlay_decals: Dictionary[StringName, Dictionary] = {} # layer_name -> Dictionary[Vector3i, Decal]
 
+var _selection_reticle_decal: Decal = null
+var _selection_reticle_cell: Vector3i = Vector3i(-999, 0, -999)
+var _selection_pulse_time: float = 0.0
+
 var _procedural_cache: Dictionary[String, ImageTexture] = {}
+var _recolor_cache: Dictionary[String, ImageTexture] = {}
 var _board_ref: AceBoardGenerator = null
 var _space_editor_ref: SpaceEditor = null
 var _special_space_editor_ref: SpecialSpaceEditor = null
@@ -25,6 +32,23 @@ var _special_space_editor_ref: SpecialSpaceEditor = null
 
 func _ready() -> void:
 	_ensure_containers()
+
+
+func _process(delta: float) -> void:
+	if Engine.is_editor_hint():
+		return
+	if _selection_reticle_decal != null and is_instance_valid(_selection_reticle_decal) and _selection_reticle_decal.visible:
+		var base_scale: float = _get_selection_reticle_scale()
+		if _is_selection_reticle_pulse_enabled():
+			_selection_pulse_time += delta
+			var amp: float = _get_selection_reticle_pulse_amplitude()
+			var spd: float = _get_selection_reticle_pulse_speed()
+			var s: float = base_scale + amp * sin(_selection_pulse_time * spd)
+			_selection_reticle_decal.size = Vector3(s, 0.85, s)
+			_selection_reticle_decal.emission_energy = 0.42 + 0.14 * (0.5 + 0.5 * sin(_selection_pulse_time * spd))
+		else:
+			_selection_reticle_decal.size = Vector3(base_scale, 0.85, base_scale)
+			_selection_reticle_decal.emission_energy = 0.48
 
 
 func _ensure_containers() -> void:
@@ -124,7 +148,7 @@ func refresh_cell(board: AceBoardGenerator, cell: Vector3i) -> void:
 		_vertical_decals_by_cell[flat] = _create_vertical_decal(flat, info)
 
 
-## Frees all generated ground decals, vertical decals, and custom overlay layers.
+## Frees all generated ground decals, vertical decals, custom overlay layers, and active reticle.
 func clear_all() -> void:
 	_ensure_containers()
 	for container in [_ground_container, _vertical_container, _overlays_root]:
@@ -135,6 +159,7 @@ func clear_all() -> void:
 	_vertical_decals_by_cell.clear()
 	_overlay_containers.clear()
 	_overlay_decals.clear()
+	clear_selection_reticle()
 
 
 ################################
@@ -258,6 +283,237 @@ func clear_cell_vertical_override(cell: Vector3i) -> void:
 
 	entry["active_texture"] = base_tex
 	entry["active_tint"] = base_tint
+
+
+################################
+## SwappableSpace Stack Rendering API
+################################
+
+## Recomputes [param cell]'s ground and vertical decal visuals from its base [Space] plus
+## the ordered [param swap_stack] (each entry: { "space": SwappableSpace, "remaining_turns": int, "params": Dictionary }).
+## Passing an empty stack cleanly restores the cell's original base [Space] visuals.
+func apply_swapped_space_stack(cell: Vector3i, swap_stack: Array) -> void:
+	var flat := Vector3i(cell.x, 0, cell.z)
+
+	# 1. Start from the cell's original base ground decal
+	clear_cell_ground_override(flat)
+
+	# 2. Remove any temporary vertical decal spawned by a previous swap if no active swap requests one
+	var needs_temp_vertical: bool = false
+	for raw_entry in swap_stack:
+		var sw_check: SwappableSpace = (raw_entry as Dictionary).get("space") as SwappableSpace
+		if sw_check != null and sw_check.show_vertical_decal:
+			needs_temp_vertical = true
+			break
+
+	if _vertical_decals_by_cell.has(flat):
+		var existing_entry: Dictionary = _vertical_decals_by_cell[flat]
+		if bool(existing_entry.get("is_temp_swap", false)):
+			if not needs_temp_vertical:
+				var old_root: Node3D = existing_entry.get("root") as Node3D
+				if is_instance_valid(old_root):
+					old_root.queue_free()
+				_vertical_decals_by_cell.erase(flat)
+		else:
+			clear_cell_vertical_override(flat)
+
+	if swap_stack.is_empty():
+		return
+
+	# 3. Apply active swaps cleanly in bottom-to-top stack order
+	for raw_entry in swap_stack:
+		var entry: Dictionary = raw_entry as Dictionary
+		var sw: SwappableSpace = entry.get("space") as SwappableSpace
+		if sw == null:
+			continue
+		var params: Dictionary = entry.get("params", {}) as Dictionary
+		var rem_turns: int = int(entry.get("remaining_turns", 0))
+
+		# Ground decal replacement
+		var g_tex: Texture2D = sw.decal_texture
+		if g_tex == null:
+			g_tex = _get_or_bake_generic_ground_texture(sw.decal_color, false)
+
+		var g_mod: Color = Color.WHITE
+		if params.has("tint") and params["tint"] is Color:
+			g_mod = params["tint"] as Color
+		elif sw.tint_ground_decal or (sw.decal_texture != null and _is_tint_custom_ground_decals()):
+			g_mod = sw.decal_color
+
+		var g_em: float = sw.ground_emission_override
+		set_cell_ground_override(flat, g_tex, g_mod, g_em)
+
+		# Vertical decal replacement (or temporary spawn when sw.show_vertical_decal is enabled)
+		var has_vert_override: bool = (
+			sw.vertical_decal_texture != null
+			or not sw.vertical_decal_label.strip_edges().is_empty()
+			or sw.vertical_decal_tint != Color.WHITE
+			or sw.show_vertical_decal
+		)
+		if not _vertical_decals_by_cell.has(flat) and sw.show_vertical_decal and _is_vertical_decals_enabled():
+			var temp_info: Dictionary = {
+				"anchor_cell": flat,
+				"building": null,
+				"space": sw,
+				"has_building_mesh": false
+			}
+			var temp_entry: Dictionary = _create_vertical_decal(flat, temp_info)
+			temp_entry["is_temp_swap"] = true
+			_vertical_decals_by_cell[flat] = temp_entry
+
+		if _vertical_decals_by_cell.has(flat) and has_vert_override:
+			var v_label: String = UNCHANGED_LABEL
+			if params.has("label"):
+				v_label = String(params["label"])
+			elif not sw.vertical_decal_label.strip_edges().is_empty():
+				var value_str: String = str(params.get("value", rem_turns))
+				v_label = sw.vertical_decal_label.replace("{value}", value_str)
+			elif sw.show_vertical_decal and not sw.displayName.strip_edges().is_empty():
+				v_label = sw.displayName.to_upper()
+
+			var v_tint: Color = Color(-1, -1, -1, -1)
+			if params.has("vertical_tint") and params["vertical_tint"] is Color:
+				v_tint = params["vertical_tint"] as Color
+			elif sw.vertical_decal_tint != Color.WHITE:
+				v_tint = sw.vertical_decal_tint
+			elif params.has("tint") and params["tint"] is Color:
+				v_tint = params["tint"] as Color
+
+			set_cell_vertical_override(flat, sw.vertical_decal_texture, v_tint, v_label, false)
+
+
+################################
+## Movement Path Preview & Selection Reticle API
+################################
+
+## Renders movement path stepping markers and reachable destination brackets (with optional warning
+## recoloring on [param warning_destinations]), configured via [SpaceEditor]'s Path Preview Decals exports.
+func show_path_preview(
+	step_cells: Array[Vector3i],
+	destination_cells: Array[Vector3i],
+	warning_destinations: Array[Vector3i] = []
+) -> void:
+	clear_path_preview()
+	var default_col: Color = _get_path_default_color()
+	var warn_col: Color = _get_path_warning_color()
+	var emission: float = _get_path_emission()
+
+	var step_custom: Texture2D = _get_path_step_texture()
+	var dest_custom: Texture2D = _get_path_destination_texture()
+	var step_tex: Texture2D = step_custom if step_custom != null else _get_or_bake_fallback_diamond(default_col)
+	var dest_tex: Texture2D = dest_custom if dest_custom != null else _get_or_bake_fallback_brackets(default_col)
+	var warn_dest_tex: Texture2D = (
+		get_or_bake_recolored_texture(dest_custom, warn_col, "path_warn_dest")
+		if dest_custom != null else
+		_get_or_bake_fallback_brackets(warn_col)
+	)
+
+	var dest_lookup: Dictionary[Vector3i, bool] = {}
+	for d in destination_cells:
+		dest_lookup[Vector3i(d.x, 0, d.z)] = true
+
+	var warn_lookup: Dictionary[Vector3i, bool] = {}
+	for w in warning_destinations:
+		warn_lookup[Vector3i(w.x, 0, w.z)] = true
+
+	for cell in step_cells:
+		var flat := Vector3i(cell.x, 0, cell.z)
+		if dest_lookup.has(flat):
+			continue
+		set_overlay_decal(LAYER_PATH_STEPS, flat, step_tex, Color.WHITE, 0.92, 1.06, emission * 0.85)
+
+	for cell in destination_cells:
+		var flat := Vector3i(cell.x, 0, cell.z)
+		var is_warn: bool = warn_lookup.has(flat)
+		var use_tex: Texture2D = warn_dest_tex if is_warn else dest_tex
+		set_overlay_decal(LAYER_PATH_DESTS, flat, use_tex, Color.WHITE, 0.96, 1.07, emission * (1.25 if is_warn else 1.0))
+
+
+## Clears all active movement path preview decals.
+func clear_path_preview() -> void:
+	clear_overlay_layer(LAYER_PATH_STEPS)
+	clear_overlay_layer(LAYER_PATH_DESTS)
+
+
+## Positions and displays the animated board selection/inspect reticle on [param cell],
+## configured via [SpaceEditor]'s Selection Reticle exports.
+func set_selection_reticle(cell: Vector3i, accent_color: Color = Color(-1, -1, -1, -1)) -> void:
+	_ensure_containers()
+	var flat := Vector3i(cell.x, 0, cell.z)
+	var custom_tex: Texture2D = _get_selection_reticle_texture()
+	var col: Color = accent_color if accent_color.r >= 0.0 else _get_selection_reticle_color()
+	var use_custom: bool = (custom_tex != null)
+	var proc_col: Color = Color(1.0, 0.88, 0.28, 1.0) if col.is_equal_approx(Color.WHITE) else col
+	var tex: Texture2D = custom_tex if use_custom else _get_or_bake_fallback_brackets(proc_col)
+	var base_scale: float = _get_selection_reticle_scale()
+
+	if _selection_reticle_decal == null or not is_instance_valid(_selection_reticle_decal):
+		_selection_reticle_decal = Decal.new()
+		_selection_reticle_decal.name = "SelectionReticle"
+		add_child(_selection_reticle_decal)
+
+	_selection_reticle_decal.cull_mask = _get_decal_cull_mask()
+	_selection_reticle_decal.texture_albedo = tex
+	_selection_reticle_decal.texture_emission = tex
+	_selection_reticle_decal.modulate = col if use_custom else Color.WHITE
+	_selection_reticle_decal.size = Vector3(base_scale, 0.85, base_scale)
+	_selection_reticle_decal.emission_energy = 0.48
+	_selection_reticle_decal.position = Vector3(float(flat.x) + 0.5, 1.09, float(flat.z) + 0.5)
+	_selection_reticle_decal.visible = true
+	_selection_reticle_cell = flat
+
+
+## Hides the active selection/inspect reticle.
+func clear_selection_reticle() -> void:
+	_selection_reticle_cell = Vector3i(-999, 0, -999)
+	if _selection_reticle_decal != null and is_instance_valid(_selection_reticle_decal):
+		_selection_reticle_decal.visible = false
+
+
+## Returns the currently highlighted selection reticle cell, or Vector3i(-999, 0, -999) if inactive.
+func get_selection_reticle_cell() -> Vector3i:
+	return _selection_reticle_cell
+
+
+## Returns true if the selection reticle is currently visible on a valid board cell.
+func has_active_selection_reticle() -> bool:
+	return (
+		_selection_reticle_cell.x != -999
+		and _selection_reticle_decal != null
+		and is_instance_valid(_selection_reticle_decal)
+		and _selection_reticle_decal.visible
+	)
+
+
+## Recolors a pre-colored custom texture cleanly using pixel luminance + alpha
+## (avoids multiplicative color muddying such as cyan x orange -> olive).
+func get_or_bake_recolored_texture(src: Texture2D, target_color: Color, cache_prefix: String = "recolor") -> Texture2D:
+	if src == null:
+		return null
+	var full_key: String = "%s_%s_%s" % [cache_prefix, src.resource_path, target_color.to_html(true)]
+	if _recolor_cache.has(full_key):
+		return _recolor_cache[full_key]
+	var img: Image = src.get_image()
+	if img == null or img.is_empty():
+		return src
+	img = img.duplicate() as Image
+	if img.is_compressed():
+		img.decompress()
+	img.convert(Image.FORMAT_RGBA8)
+	var w: int = img.get_width()
+	var h: int = img.get_height()
+	for y in range(h):
+		for x in range(w):
+			var px: Color = img.get_pixel(x, y)
+			if px.a <= 0.004:
+				continue
+			var lum: float = maxf(px.r, maxf(px.g, px.b))
+			var white_mix: float = clampf((lum - 0.85) / 0.15, 0.0, 0.55)
+			var out_rgb: Color = target_color.lerp(Color.WHITE, white_mix) * lum
+			img.set_pixel(x, y, Color(out_rgb.r, out_rgb.g, out_rgb.b, px.a * target_color.a))
+	var tex := ImageTexture.create_from_image(img)
+	_recolor_cache[full_key] = tex
+	return tex
 
 
 ################################
@@ -515,6 +771,8 @@ func _is_material_frame_enabled(mat: Material) -> bool:
 
 
 func _default_label_text(space: Space, building: Building, fallback_name: String) -> String:
+	if space != null and not space.vertical_decal_label.strip_edges().is_empty():
+		return space.vertical_decal_label
 	if space != null and not space.displayName.strip_edges().is_empty():
 		return space.displayName.to_upper()
 	if building != null and not building.buildingName.strip_edges().is_empty():
@@ -673,6 +931,50 @@ func _get_vertical_position_offset() -> Vector3:
 	return _special_space_editor_ref.vertical_decal_position_offset if _special_space_editor_ref != null else Vector3.ZERO
 
 
+func _get_path_step_texture() -> Texture2D:
+	return _space_editor_ref.path_step_texture if _space_editor_ref != null else null
+
+
+func _get_path_destination_texture() -> Texture2D:
+	return _space_editor_ref.path_destination_texture if _space_editor_ref != null else null
+
+
+func _get_path_default_color() -> Color:
+	return _space_editor_ref.path_default_color if _space_editor_ref != null else Color(0.20, 0.88, 0.96, 1.0)
+
+
+func _get_path_warning_color() -> Color:
+	return _space_editor_ref.path_warning_color if _space_editor_ref != null else Color(1.0, 0.56, 0.22, 1.0)
+
+
+func _get_path_emission() -> float:
+	return _space_editor_ref.path_emission if _space_editor_ref != null else 0.30
+
+
+func _get_selection_reticle_texture() -> Texture2D:
+	return _space_editor_ref.selection_reticle_texture if _space_editor_ref != null else null
+
+
+func _get_selection_reticle_color() -> Color:
+	return _space_editor_ref.selection_reticle_color if _space_editor_ref != null else Color.WHITE
+
+
+func _get_selection_reticle_scale() -> float:
+	return _space_editor_ref.selection_reticle_scale if _space_editor_ref != null else 1.48
+
+
+func _is_selection_reticle_pulse_enabled() -> bool:
+	return _space_editor_ref.selection_reticle_pulse_enabled if _space_editor_ref != null else true
+
+
+func _get_selection_reticle_pulse_amplitude() -> float:
+	return _space_editor_ref.selection_reticle_pulse_amplitude if _space_editor_ref != null else 0.05
+
+
+func _get_selection_reticle_pulse_speed() -> float:
+	return _space_editor_ref.selection_reticle_pulse_speed if _space_editor_ref != null else 5.0
+
+
 ################################
 ## Game-Agnostic Procedural Fallback Textures
 ################################
@@ -740,6 +1042,39 @@ func _get_or_bake_generic_vertical_texture(color: Color) -> ImageTexture:
 			if absf(manh - 19.0) <= 2.4 or manh <= 7.0:
 				img.set_pixel(x, y, Color(color.r, color.g, color.b, 0.96))
 
+	var tex := ImageTexture.create_from_image(img)
+	_procedural_cache[key] = tex
+	return tex
+
+
+func _get_or_bake_fallback_diamond(color: Color) -> ImageTexture:
+	var key: String = "fb_diamond_%s" % color.to_html(false)
+	if _procedural_cache.has(key):
+		return _procedural_cache[key]
+	var img := Image.create(64, 64, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	for y in range(64):
+		for x in range(64):
+			var m: float = absf(float(x) - 32.0) + absf(float(y) - 32.0)
+			if m <= 9.0:
+				img.set_pixel(x, y, Color(color.r, color.g, color.b, 0.78))
+	var tex := ImageTexture.create_from_image(img)
+	_procedural_cache[key] = tex
+	return tex
+
+
+func _get_or_bake_fallback_brackets(color: Color) -> ImageTexture:
+	var key: String = "fb_brackets_%s" % color.to_html(false)
+	if _procedural_cache.has(key):
+		return _procedural_cache[key]
+	var img := Image.create(64, 64, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	for y in range(2, 62):
+		for x in range(2, 62):
+			var on_edge: bool = x < 5 or x >= 59 or y < 5 or y >= 59
+			var near_c: bool = (x < 16 or x >= 48) and (y < 16 or y >= 48)
+			if on_edge and near_c:
+				img.set_pixel(x, y, Color(color.r, color.g, color.b, 0.92))
 	var tex := ImageTexture.create_from_image(img)
 	_procedural_cache[key] = tex
 	return tex

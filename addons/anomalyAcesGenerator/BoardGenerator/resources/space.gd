@@ -22,6 +22,8 @@ class_name Space extends Resource
 @export var show_vertical_decal: bool = false
 ## When true, displays a floating label above this space's vertical decal.
 @export var show_vertical_decal_label: bool = true
+## Optional compact floating label text above this space's vertical decal (falls back to displayName.to_upper() when empty).
+@export_multiline var vertical_decal_label: String = ""
 ## Optional custom upright vertical decal texture anchored beside this space.
 @export var vertical_decal_texture: Texture2D = null
 ## Accent tint color applied to the vertical decal when shown.

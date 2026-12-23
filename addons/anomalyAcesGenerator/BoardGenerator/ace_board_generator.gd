@@ -9,6 +9,8 @@ class_name AceBoardGenerator extends Node3D
 signal board_generated
 signal viewport_changed(spacesInView: Array[BoardGeneratorGridUtil.GridPOI])
 signal camera_mode_changed(cameraMode: AceCameraManager.CAMERA_MODE)
+signal space_swapped(cell: Vector3i, space_name: StringName)
+signal space_reverted(cell: Vector3i, space_name: StringName)
 ################
 
 @export var generate: bool = false: set = set_generate
@@ -105,6 +107,9 @@ var _building_cells: Dictionary[Vector3i, bool] = {}
 ## Spawned environmental prop nodes keyed by their grid cell so landmarks never overlap props.
 var _prop_nodes_by_cell: Dictionary[Vector3i, Node3D] = {}
 var _cached_dir_props: Dictionary[String, Array] = {}
+## Per-cell ordered stack of active [SwappableSpace] swaps so any cell can cleanly revert to its previous state.
+## Each entry: { "name": StringName, "space": SwappableSpace, "remaining_turns": int, "params": Dictionary, "prev_logical_space": Space }
+var _cell_swap_stacks: Dictionary[Vector3i, Array] = {}
 
 
 func set_generate(_val: bool) -> void:
@@ -281,18 +286,8 @@ func set_cell_logical_space(cell: Vector3i, space: Space, spawn_landmark: bool =
 	if not cell_space_map.has(flat):
 		return false
 
-	var old_space: Space = cell_space_map[flat]
-	if old_space != null:
-		if space_cells_by_name.has(old_space.name):
-			(space_cells_by_name[old_space.name] as Array).erase(flat)
-		if _space_dict.has(old_space):
-			(_space_dict[old_space] as BoardGeneratorGridUtil.Vector3iArray).array.erase(flat)
-		if singleton_cells.get(old_space.name, Vector3i(-999, 0, -999)) == flat:
-			singleton_cells.erase(old_space.name)
-
-	_register_cell_space(flat, space)
-	if space is SpecialSpace and (space as SpecialSpace).isSingleton:
-		singleton_cells[space.name] = flat
+	_cell_swap_stacks.erase(flat)
+	_replace_logical_space_entry(flat, space)
 
 	if spawn_landmark:
 		var matched_building: Building = null
@@ -310,6 +305,272 @@ func set_cell_logical_space(cell: Vector3i, space: Space, spawn_landmark: bool =
 	if decalManager != null:
 		decalManager.refresh_cell(self, flat)
 	return true
+
+
+func _replace_logical_space_entry(flat: Vector3i, new_space: Space) -> Space:
+	var old_space: Space = cell_space_map.get(flat, null)
+	if old_space != null:
+		if space_cells_by_name.has(old_space.name):
+			(space_cells_by_name[old_space.name] as Array).erase(flat)
+		if _space_dict.has(old_space):
+			(_space_dict[old_space] as BoardGeneratorGridUtil.Vector3iArray).array.erase(flat)
+		if singleton_cells.get(old_space.name, Vector3i(-999, 0, -999)) == flat:
+			singleton_cells.erase(old_space.name)
+
+	_register_cell_space(flat, new_space)
+	if new_space is SpecialSpace and (new_space as SpecialSpace).isSingleton:
+		singleton_cells[new_space.name] = flat
+	return old_space
+
+
+################################
+## Runtime Swappable Space API
+################################
+
+## Looks up a [SwappableSpace] defined in [member SpecialSpaceEditor.swappableSpaces] by name.
+func get_swappable_space(space_name: StringName) -> SwappableSpace:
+	if spaceEditor == null or spaceEditor.specialSpaceEditor == null:
+		return null
+	return spaceEditor.specialSpaceEditor.get_swappable_space(space_name)
+
+
+## Swaps [param cell] to the named [SwappableSpace] from [member SpecialSpaceEditor.swappableSpaces].
+## Pass [param duration_turns] > 0 to auto-revert after that many calls to [method tick_swapped_spaces],
+## 0 for manual revert only, or -1 (default) to use [member SwappableSpace.default_duration_turns].
+## Calling again with the same [param space_name] on [param cell] updates duration/params in place.
+func swap_space(
+	cell: Vector3i,
+	space_name: StringName,
+	duration_turns: int = -1,
+	params: Dictionary = {}
+) -> bool:
+	var sw: SwappableSpace = get_swappable_space(space_name)
+	if sw == null:
+		return false
+	var flat := Vector3i(cell.x, 0, cell.z)
+	if not cell_space_map.has(flat):
+		return false
+
+	var eff_duration: int = sw.default_duration_turns if duration_turns < 0 else duration_turns
+	var stack: Array = _cell_swap_stacks.get(flat, [])
+	var updated_existing: bool = false
+	for i in range(stack.size()):
+		var existing: Dictionary = stack[i] as Dictionary
+		if existing.get("name") == space_name:
+			existing["remaining_turns"] = eff_duration
+			existing["params"] = params.duplicate()
+			stack[i] = existing
+			updated_existing = true
+			break
+
+	if not updated_existing:
+		var prev_logical: Space = null
+		if sw.update_logical_space:
+			prev_logical = _replace_logical_space_entry(flat, sw)
+		stack.append({
+			"name": space_name,
+			"space": sw,
+			"remaining_turns": eff_duration,
+			"params": params.duplicate(),
+			"prev_logical_space": prev_logical
+		})
+		_cell_swap_stacks[flat] = stack
+
+	_ensure_decal_manager()
+	if decalManager != null:
+		decalManager._bind_special_space_editor(self)
+		decalManager.apply_swapped_space_stack(flat, stack)
+	space_swapped.emit(flat, space_name)
+	return true
+
+
+## Reverts a swapped space on [param cell], restoring its previous visual (and logical) state.
+## Pass an empty [param space_name] to pop the most recent swap on [param cell], or specify a
+## [param space_name] to remove that specific swap cleanly from the cell's stack.
+func revert_space(cell: Vector3i, space_name: StringName = &"") -> bool:
+	var flat := Vector3i(cell.x, 0, cell.z)
+	if not _cell_swap_stacks.has(flat):
+		return false
+	var stack: Array = _cell_swap_stacks[flat]
+	if stack.is_empty():
+		_cell_swap_stacks.erase(flat)
+		return false
+
+	var remove_idx: int = -1
+	if space_name == &"":
+		remove_idx = stack.size() - 1
+	else:
+		for i in range(stack.size() - 1, -1, -1):
+			if (stack[i] as Dictionary).get("name") == space_name:
+				remove_idx = i
+				break
+	if remove_idx < 0:
+		return false
+
+	var removed: Dictionary = stack[remove_idx] as Dictionary
+	var removed_name: StringName = removed.get("name", &"") as StringName
+	var removed_sw: SwappableSpace = removed.get("space") as SwappableSpace
+	var prev_logical: Space = removed.get("prev_logical_space") as Space
+	stack.remove_at(remove_idx)
+
+	if removed_sw != null and removed_sw.update_logical_space and prev_logical != null:
+		_replace_logical_space_entry(flat, prev_logical)
+
+	if stack.is_empty():
+		_cell_swap_stacks.erase(flat)
+	else:
+		_cell_swap_stacks[flat] = stack
+
+	_ensure_decal_manager()
+	if decalManager != null:
+		decalManager._bind_special_space_editor(self)
+		decalManager.apply_swapped_space_stack(flat, stack)
+	space_reverted.emit(flat, removed_name)
+	return true
+
+
+## Decrements all timed swaps across the board by [param steps], automatically updating `{value}`
+## vertical labels and reverting any swaps whose remaining turns reach 0.
+## Returns an array of `{ "cell": Vector3i, "space_name": StringName }` for every space reverted.
+func tick_swapped_spaces(steps: int = 1) -> Array[Dictionary]:
+	var reverted_list: Array[Dictionary] = []
+	if steps <= 0:
+		return reverted_list
+
+	var cells_snapshot: Array = _cell_swap_stacks.keys().duplicate()
+	for raw_cell in cells_snapshot:
+		var flat: Vector3i = raw_cell as Vector3i
+		if not _cell_swap_stacks.has(flat):
+			continue
+		var stack: Array = _cell_swap_stacks[flat]
+		var to_revert: Array[StringName] = []
+		var any_updated: bool = false
+		for i in range(stack.size()):
+			var entry: Dictionary = stack[i] as Dictionary
+			var rem: int = int(entry.get("remaining_turns", 0))
+			if rem > 0:
+				rem = maxi(0, rem - steps)
+				entry["remaining_turns"] = rem
+				var p: Dictionary = entry.get("params", {}) as Dictionary
+				if p.has("value") and typeof(p["value"]) == TYPE_INT:
+					p["value"] = rem
+					entry["params"] = p
+				stack[i] = entry
+				any_updated = true
+				if rem <= 0:
+					to_revert.append(entry.get("name", &"") as StringName)
+
+		if not to_revert.is_empty():
+			for sw_name in to_revert:
+				if revert_space(flat, sw_name):
+					reverted_list.append({"cell": flat, "space_name": sw_name})
+		elif any_updated and decalManager != null:
+			decalManager.apply_swapped_space_stack(flat, stack)
+
+	return reverted_list
+
+
+## Declaratively synchronizes the active cell set for [param space_name] (reverting cells no longer
+## in [param cells] and swapping newly added cells). Ideal for sliding-window states.
+func set_swapped_space_cells(
+	space_name: StringName,
+	cells: Array[Vector3i],
+	duration_turns: int = -1,
+	params: Dictionary = {}
+) -> void:
+	var desired: Dictionary[Vector3i, bool] = {}
+	for c in cells:
+		desired[Vector3i(c.x, 0, c.z)] = true
+
+	var current_cells: Array[Vector3i] = get_swapped_space_cells(space_name)
+	for prev in current_cells:
+		if not desired.has(prev):
+			revert_space(prev, space_name)
+
+	for flat in desired.keys():
+		swap_space(flat, space_name, duration_turns, params)
+
+
+## Reverts all active instances of [param space_name] across the entire board.
+func clear_swapped_space(space_name: StringName) -> void:
+	var active: Array[Vector3i] = get_swapped_space_cells(space_name)
+	for flat in active:
+		revert_space(flat, space_name)
+
+
+## Returns all cells currently carrying an active swap named [param space_name].
+func get_swapped_space_cells(space_name: StringName) -> Array[Vector3i]:
+	var out: Array[Vector3i] = []
+	for flat in _cell_swap_stacks.keys():
+		var stack: Array = _cell_swap_stacks[flat]
+		for raw_entry in stack:
+			if (raw_entry as Dictionary).get("name") == space_name:
+				out.append(flat as Vector3i)
+				break
+	return out
+
+
+## Returns true if [param cell] has an active swap (or specifically [param space_name] if provided).
+func has_swapped_space(cell: Vector3i, space_name: StringName = &"") -> bool:
+	var flat := Vector3i(cell.x, 0, cell.z)
+	if not _cell_swap_stacks.has(flat):
+		return false
+	var stack: Array = _cell_swap_stacks[flat]
+	if stack.is_empty():
+		return false
+	if space_name == &"":
+		return true
+	for raw_entry in stack:
+		if (raw_entry as Dictionary).get("name") == space_name:
+			return true
+	return false
+
+
+################################
+## Movement Path Preview & Selection Reticle API
+################################
+
+## Renders movement path stepping markers and reachable destination brackets (with optional
+## warning-colored destinations), styled via [SpaceEditor].
+func show_path_preview(
+	step_cells: Array[Vector3i],
+	destination_cells: Array[Vector3i],
+	warning_destinations: Array[Vector3i] = []
+) -> void:
+	_ensure_decal_manager()
+	if decalManager != null:
+		decalManager._bind_special_space_editor(self)
+		decalManager.show_path_preview(step_cells, destination_cells, warning_destinations)
+
+
+## Clears all active movement path preview decals.
+func clear_path_preview() -> void:
+	if decalManager != null:
+		decalManager.clear_path_preview()
+
+
+## Displays the animated selection/inspect reticle on [param cell], styled via [SpaceEditor].
+func set_selection_reticle(cell: Vector3i, accent_color: Color = Color(-1, -1, -1, -1)) -> void:
+	_ensure_decal_manager()
+	if decalManager != null:
+		decalManager._bind_special_space_editor(self)
+		decalManager.set_selection_reticle(cell, accent_color)
+
+
+## Hides the active selection/inspect reticle.
+func clear_selection_reticle() -> void:
+	if decalManager != null:
+		decalManager.clear_selection_reticle()
+
+
+## Returns the currently highlighted selection reticle cell, or Vector3i(-999, 0, -999) if inactive.
+func get_selection_reticle_cell() -> Vector3i:
+	return decalManager.get_selection_reticle_cell() if decalManager != null else Vector3i(-999, 0, -999)
+
+
+## Returns true if the selection reticle is currently active and visible.
+func has_active_selection_reticle() -> bool:
+	return decalManager.has_active_selection_reticle() if decalManager != null else false
 
 
 ## Selects up to [param count] cells belonging to [param space_name], preferring those farthest
@@ -402,6 +663,7 @@ func _clear_generated_nodes() -> void:
 	vertical_decal_landmarks.clear()
 	_building_cells.clear()
 	_prop_nodes_by_cell.clear()
+	_cell_swap_stacks.clear()
 
 
 func generate_board() -> void:

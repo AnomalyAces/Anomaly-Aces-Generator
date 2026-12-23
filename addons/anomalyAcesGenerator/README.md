@@ -61,41 +61,35 @@ Instance `res://addons/anomalyAcesGenerator/BoardGenerator/AceBoardGenerator.tsc
 ### Sub-Editors & Resources
 
 #### 1. `SpaceEditor` & `SpecialSpaceEditor`
-- **`SpaceEditor` Board-Wide Space & Decal Options:**
+- **`SpaceEditor` Board-Wide Space, Decal, Path Preview & Reticle Options:**
   - `environmentTileIndices` (`Array[int]`): `MeshLibrary` item indices treated as non-passable environmental ground (e.g., Grass, Snow, Lava, Swamp, Thunder, Cloud).
   - `normalSpace` (`Space`): Base passable tile placed on every track cell (e.g., `NormalSpace`).
-  - `enable_ground_decals` (`bool`, default `true`) — Toggle off to generate pure `GridMap` basic spaces with zero ground decals.
-  - `enable_normal_space_decals` (`bool`, default `true`) — Toggle off to place ground decals on `SpecialSpace` cells only while leaving `normalSpace` tiles bare.
-  - `tint_custom_ground_decals` (`bool`, default `false`) — Keep `false` for pre-colored custom decal textures; set `true` to modulate custom textures by `Space.decal_color`.
-  - `enable_vertical_decals` (`bool`, default `true`) — Toggle off to suppress all upright vertical decals across the board.
+  - **Decal Options:**
+    - `enable_ground_decals` (`bool`, default `true`) — Toggle off to generate pure `GridMap` basic spaces with zero ground decals.
+    - `enable_normal_space_decals` (`bool`, default `true`) — Toggle off to place ground decals on `SpecialSpace` cells only while leaving `normalSpace` tiles bare.
+    - `tint_custom_ground_decals` (`bool`, default `false`) — Keep `false` for pre-colored custom decal textures; set `true` to modulate custom textures by `Space.decal_color`.
+    - `enable_vertical_decals` (`bool`, default `true`) — Toggle off to suppress all upright vertical decals across the board.
+  - **Path Preview Decals:** `path_step_texture`, `path_destination_texture`, `path_default_color`, `path_warning_color` (luminance-preserving hue recolor for flagged destinations), `path_emission`.
+  - **Selection Reticle:** `selection_reticle_texture`, `selection_reticle_color`, `selection_reticle_scale`, `selection_reticle_pulse_enabled`, `selection_reticle_pulse_amplitude`, `selection_reticle_pulse_speed`.
 - **`SpecialSpaceEditor.specialSpaces` (`Array[SpecialSpace]`):**
   - `name` — Internal space identifier (logical key in uniform mode, or `MeshLibrary` item name in legacy mode).
   - `displayName`, `short_summary`, `description` — Player-facing metadata for HUDs and tooltips.
   - `decal_texture` (`Texture2D`), `decal_color` (`Color`) — Optional custom ground decal image and accent tint for tile overlays.
-  - `show_vertical_decal` (`bool`), `show_vertical_decal_label` (`bool`), `vertical_decal_texture` (`Texture2D`), `vertical_decal_tint` (`Color`), `vertical_decal_material` (`Material`) — Enables and configures an upright vertical decal (optional floating label, texture, tint, and per-space custom shader/material override) directly from `SpecialSpaceEditor`.
-  - `isSingleton` — Placed once near the geometric center of the board.
-  - `isRegional` — Placed once per region (legacy regional mode).
-  - `sector_quota` — Per-sector count used in uniform sector mode (remaining slots up to `sector_size` remain `normalSpace`).
+  - `show_vertical_decal` (`bool`), `show_vertical_decal_label` (`bool`), `vertical_decal_label` (`String` — optional compact floating label override), `vertical_decal_texture` (`Texture2D`), `vertical_decal_tint` (`Color`), `vertical_decal_material` (`Material`) — Enables and configures an upright vertical decal directly from `SpecialSpaceEditor`.
+  - `isSingleton`, `isRegional`, `sector_quota` — Placement rules during board generation.
+- **`SpecialSpaceEditor.swappableSpaces` (`Array[SwappableSpace]`):**
+  - A library of runtime-swappable spaces (extending `Space`) that any board cell can cleanly replace itself with at runtime—temporarily or permanently—and automatically revert back to its previous state.
+  - Inherits all `Space` visual & metadata fields (supporting `{value}` substitution inside `vertical_decal_label`, e.g., `"LOCKED ({value}R)"`), plus:
+    - `update_logical_space` (`bool`, default `false`) — Also swaps and restores the cell's logical `Space` in `cell_space_map` when enabled.
+    - `default_duration_turns` (`int`, default `0`) — Auto-revert turn counter decremented by `board.tick_swapped_spaces()` (`0` = manual revert only).
+    - `tint_ground_decal` (`bool`), `ground_emission_override` (`float`), and `feedback_message` (`String` — optional designer-editable HUD message).
 - **`SpecialSpaceEditor` Shared Decal Styling & Positioning:**
   - `decal_cull_mask`, `decal_fill_opacity`, `normal_decal_fill_opacity`, `decal_emission_energy`
   - `vertical_decal_position_mode` (`OVER_NODE`, `BESIDE_NODE`, `AUTO_BY_FRAME`), `vertical_decal_over_node_height`, `vertical_decal_beside_node_height`, `vertical_decal_building_height`, `vertical_decal_position_offset`
   - `vertical_decal_material` (`Material` — defaults to an unshaded Y-billboarded `StandardMaterial3D`; assign any custom `ShaderMaterial` or `BaseMaterial3D` to customize rendering/animation), `vertical_decal_size`, `show_vertical_decal_labels` (all setters emit `visual_settings_changed` for live updates).
 
 #### 1b. Built-In `Decals` Node (`AceBoardDecalManager`)
-`AceBoardGenerator` owns a built-in `Decals` (`AceBoardDecalManager`) child node that automatically spawns ground `Decal`s and upright vertical decals during `generate_board()` (including `@tool` editor preview) and refreshes individual cells on `set_cell_logical_space()`. Game layers can also drive runtime visual state through its game-agnostic override and named overlay-layer API:
-```gdscript
-var dm: AceBoardDecalManager = board.get_decal_manager()
-
-# Temporarily override and restore a space's ground or vertical decal
-dm.set_cell_ground_override(cell, custom_tex, Color(0.5, 0.55, 0.6, 0.75))
-dm.clear_cell_ground_override(cell)
-dm.set_cell_vertical_override(cell, custom_vert_tex, Color.ORANGE, "LOCKED")
-dm.clear_cell_vertical_override(cell)
-
-# Spawn / clear named overlay decal layers (e.g., highlights, markers, status badges)
-dm.set_overlay_decal(&"selection", cell, badge_tex, Color.WHITE, 0.9, 1.06, 0.65)
-dm.clear_overlay_layer(&"selection")
-```
+`AceBoardGenerator` owns a pure-runtime `Decals` (`AceBoardDecalManager`) child node that reads all styling from `SpaceEditor` / `SpecialSpaceEditor`, automatically spawns ground `Decal`s and upright vertical decals during `generate_board()` (including `@tool` editor preview), renders `SwappableSpace` stacks, movement path previews, and the animated selection reticle, and also exposes a low-level generic override and named overlay-layer API (`set_cell_ground_override`, `set_cell_vertical_override`, `set_overlay_decal`, `clear_overlay_layer`).
 
 #### 2. `BuildingEditor` (`Building` Resources)
 Each `Building` entry defines a landmark anchored adjacent to matching board spaces:
@@ -130,6 +124,8 @@ Each `Building` entry defines a landmark anchored adjacent to matching board spa
 signal board_generated
 signal viewport_changed(spacesInView: Array[BoardGeneratorGridUtil.GridPOI])
 signal camera_mode_changed(cameraMode: AceCameraManager.CAMERA_MODE)
+signal space_swapped(cell: Vector3i, space_name: StringName)
+signal space_reverted(cell: Vector3i, space_name: StringName)
 ```
 
 #### Runtime State & Methods
@@ -159,6 +155,18 @@ var vert_entry: Dictionary = board.get_vertical_decal_entry(cell)
 
 # Dynamically promote a passable cell to a new logical space + matching BuildingEditor landmark (auto-refreshes decals)
 board.set_cell_logical_space(target_cell, dynamic_space, true)
+
+# Swap any cell to a SwappableSpace from SpecialSpaceEditor.swappableSpaces (with automatic revert!)
+board.swap_space(cell, &"LockedTile", 3)                       # Swaps for 3 turns ("LOCKED (3R)")
+board.tick_swapped_spaces()                                     # Decrements timers; auto-reverts at 0
+board.revert_space(cell, &"LockedTile")                         # Manual revert to previous space
+board.set_swapped_space_cells(&"DepletedTile", depleted_cells)  # Sync a sliding window of swapped cells
+
+# Built-in Movement Path Preview & Animated Selection Reticle (configured on SpaceEditor)
+board.show_path_preview(step_cells, destination_cells, warning_destinations)
+board.clear_path_preview()
+board.set_selection_reticle(cell)
+board.clear_selection_reticle()
 ```
 
 ---
@@ -191,7 +199,8 @@ addons/anomalyAcesGenerator/
 │   │   ├── region.gd
 │   │   ├── region_prop.gd
 │   │   ├── space.gd
-│   │   └── special_space.gd
+│   │   ├── special_space.gd
+│   │   └── swappable_space.gd
 │   ├── scenes/
 │   │   ├── DecalManager/
 │   │   │   └── ace_board_decal_manager.gd
